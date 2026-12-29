@@ -1,5 +1,6 @@
 """Compare main and held-out probe experiments in one MedAE-only figure."""
 
+import argparse
 import hashlib
 import os
 import sys
@@ -30,6 +31,14 @@ CAPTION = (
 
 
 def main():
+    parser = argparse.ArgumentParser(
+        description='Plot main vs. held-out probe MedAE comparison.')
+    parser.add_argument('--no-caption', action='store_true',
+                        help='Omit the embedded caption text below the axes (for LaTeX figures).')
+    parser.add_argument('--stem', default=STEM,
+                        help='Output filename stem inside figures/ (default: %(default)s).')
+    args = parser.parse_args()
+    out_stem = args.stem
     names = ('benchpress', 'logit_offsets_only', 'logit_model_mean')
     panels = (
         ('medae_any', 'cost_unaware_greedy', 'Cost-unaware greedy'),
@@ -164,39 +173,40 @@ def main():
     upper_limit = max(10, np.ceil(max(r['ci_upper'] for r in intervals)))
     axes[0, 0].set_ylim(lower_limit, upper_limit)
     axes[0, 0].set_yticks(np.arange(lower_limit, upper_limit + 1))
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    figure_bounds = fig.get_tightbbox(renderer).transformed(fig.dpi_scale_trans)
-    caption_font = FontProperties(size=15, style='italic')
-    label_font = FontProperties(size=15, weight='bold')
-    space = renderer.get_text_width_height_descent(' ', caption_font, False)[0]
-    lines = [[]]
-    line_width = 0
-    for index, word in enumerate(('Figure: ' + CAPTION).split()):
-        font = label_font if index == 0 else caption_font
-        width = renderer.get_text_width_height_descent(word, font, '$' in word)[0]
-        if lines[-1] and line_width + space + width > figure_bounds.width:
-            lines.append([])
-            line_width = 0
-        line_width += (space if lines[-1] else 0) + width
-        lines[-1].append((word, width, font))
-    baseline = figure_bounds.y0 - (18 + caption_font.get_size()) * fig.dpi / 72
-    for line_index, line in enumerate(lines):
-        gap = space if line_index == len(lines) - 1 or len(line) == 1 else (
-            figure_bounds.width - sum(width for _, width, _ in line)) / (len(line) - 1)
-        x = figure_bounds.x0
-        for word, width, font in line:
-            fig.text(x / fig.bbox.width, baseline / fig.bbox.height, word,
-                     ha='left', va='baseline', fontproperties=font, color=CHARCOAL)
-            x += width + gap
-        baseline -= caption_font.get_size() * 1.35 * fig.dpi / 72
-    save_fig(STEM)
+    if not args.no_caption:
+        fig.canvas.draw()
+        renderer = fig.canvas.get_renderer()
+        figure_bounds = fig.get_tightbbox(renderer).transformed(fig.dpi_scale_trans)
+        caption_font = FontProperties(size=15, style='italic')
+        label_font = FontProperties(size=15, weight='bold')
+        space = renderer.get_text_width_height_descent(' ', caption_font, False)[0]
+        lines = [[]]
+        line_width = 0
+        for index, word in enumerate(('Figure: ' + CAPTION).split()):
+            font = label_font if index == 0 else caption_font
+            width = renderer.get_text_width_height_descent(word, font, '$' in word)[0]
+            if lines[-1] and line_width + space + width > figure_bounds.width:
+                lines.append([])
+                line_width = 0
+            line_width += (space if lines[-1] else 0) + width
+            lines[-1].append((word, width, font))
+        baseline = figure_bounds.y0 - (18 + caption_font.get_size()) * fig.dpi / 72
+        for line_index, line in enumerate(lines):
+            gap = space if line_index == len(lines) - 1 or len(line) == 1 else (
+                figure_bounds.width - sum(width for _, width, _ in line)) / (len(line) - 1)
+            x = figure_bounds.x0
+            for word, width, font in line:
+                fig.text(x / fig.bbox.width, baseline / fig.bbox.height, word,
+                         ha='left', va='baseline', fontproperties=font, color=CHARCOAL)
+                x += width + gap
+            baseline -= caption_font.get_size() * 1.35 * fig.dpi / 72
+    save_fig(out_stem)
     sources = []
     for path in source_paths:
         with open(path, 'rb') as handle:
             digest = hashlib.sha256(handle.read()).hexdigest()
         sources.append({'path': os.path.relpath(path, HERE), 'sha256': digest})
-    write_json_atomic(os.path.join(HERE, 'figures', STEM + '_data.json'), {
+    write_json_atomic(os.path.join(HERE, 'figures', out_stem + '_data.json'), {
         'metric': 'pooled MedAE on unrevealed observed cells',
         'uncertainty': {
             'method': 'pointwise percentile model-cluster bootstrap',
@@ -206,7 +216,7 @@ def main():
         },
         'sources': sources, 'data': plotted,
     }, indent=2)
-    with open(os.path.join(HERE, 'figures', STEM + '_caption.md'), 'w') as handle:
+    with open(os.path.join(HERE, 'figures', out_stem + '_caption.md'), 'w') as handle:
         handle.write('**Figure:** *' + CAPTION + '*\n')
 
 
