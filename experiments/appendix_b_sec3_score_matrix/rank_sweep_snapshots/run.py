@@ -16,6 +16,10 @@ import time
 import warnings
 from concurrent.futures import ProcessPoolExecutor
 
+# Prevent BLAS thread oversubscription across ProcessPoolExecutor workers.
+for _var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+    os.environ.setdefault(_var, '1')
+
 import numpy as np
 
 warnings.filterwarnings('ignore')
