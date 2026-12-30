@@ -206,3 +206,21 @@ Current metric-aware result:
 - held-out MedAPE: 7.740388161995237
 - held-out MedAE: 4.434680035745227
 - coverage: 100%
+
+### Snapshot-scoped runs
+
+Both runs below use `--data-json` and a snapshot-scoped `--out-dir` at github commit `35c598b` in a 15-CPU Linux container (Python 3.12.12, numpy 2.5.5, torch 2.16.0 CPU).
+
+`results/aug2026/` (the August 2026 JSON of the result above): 329/329 shards. Shard 124 reproduces the MedAPE and MedAE above to the last digit, and `top15_table.tex` has the same 15 rows as `tab:updated_score_matrix_top15`.
+
+`results/dec2026/` (December 2026 JSON; 13 workers, about 69 minutes for the shards and 17 minutes for `--merge`):
+
+- matrix: 276 models x 696 benchmarks, 16,040 observed cells; 30 folds with 160,400 held-out entries
+- matrix identity: `8e5a4305487319794781c8c3711e61fbe04b3713440477abba45d24bed6d73d6`
+- ordered benchmark-metric identity: `6d4b9c4715b7ab63d13ecf7183182f887ed6166e7aa81a24f31cf12063ebc3a3`
+- completed shards: 329/329; 203 configurations have full coverage, and the 126 BenchReg and ModelReg configurations cover 34% to 77% of held-out cells
+- Logit Bias ALS, rank 2, lambda 0.1: held-out MedAPE 7.1873700671182235, MedAE 3.962997197110659, coverage 100%
+- among all 329 configurations it ranks 45th by MedAPE and 38th by MedAE; the configurations ahead are BenchReg at 60% to 77% coverage, plus Probit Bias ALS (rank 2, lambda 0.1; MedAPE 7.184) for MedAPE
+- among the 203 full-coverage configurations it ranks 2nd by MedAPE and 1st by MedAE
+- the 15 lowest-MedAPE and the 15 lowest-MedAE configurations are all BenchReg at 60% to 77% coverage
+- best Soft-Impute configuration (Quantile, rank 2): MedAPE 8.69, MedAE 4.93, 147th and 153rd overall

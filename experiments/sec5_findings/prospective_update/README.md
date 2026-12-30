@@ -167,3 +167,34 @@ CHTC CPU job 6307633 (`b3_mm`), github commit `9ac9963`, 2 CPUs, `python:3.11` c
   Random orderings, BenchPress pooled over 10 seeds: k=1 7.87 (1,227 cells), k=3 8.70 (2,522), k=5 8.50 (2,935), k=10 7.29 (4,033); benchmark medians 10.50 / 10.80 / 10.80 / 10.20.
   Per target (median per-target MedAE), BenchPress is lower than the model mean on 42% to 59% of targets in each greedy row, and the target-bootstrap 95% interval (2,000 resamples) of the model-mean minus BenchPress difference contains zero in every greedy row.
 - Paper: ICLR `tab:prospective_new_models` and prospective paragraph in `app:temporal_deployment`; main-body prospective sentence in `sec:temporal_deployment`.
+
+## December 2026 snapshot
+
+The same three scripts evaluate the frozen April matrix on the December 2026 score JSON (276 x 696 after filtering, 16,040 observed, matrix identity `0d709e3e…`); only `--eval-json` and the output directory change. All 84 April models and all 133 April benchmarks are still in the December matrix.
+
+```bash
+python run.py --train-json "$DATA/april.json" --eval-json "$DATA/dec.json" \
+  --out-dir results/may_to_dec --n-random-seeds 10 --base-seed 42
+python summarize_matched_reveals.py \
+  --raw results/may_to_dec/raw_predictions.json.gz --out results/may_to_dec/matched_reveals.json
+python revealed_count_breakdown.py \
+  --raw results/may_to_dec/raw_predictions.json.gz --out results/may_to_dec/revealed_count_breakdown.json
+# from the repository root
+python -m experiments.sec5_findings.prospective_update.run_random_reveals \
+  --train-json "$DATA/april.json" --eval-json "$DATA/dec.json" \
+  --expected-eval-matrix-hash 0d709e3e81c98652aef1960067b302148eac2e90581ef53ed219e9f9a0fe0e01 \
+  --out-dir experiments/sec5_findings/prospective_update/results/may_to_dec_random_reveals --workers 13
+```
+
+Last valid result: 15-CPU Linux container (Python 3.12.12, numpy 2.5.5), github commit `35c598b`. `run.py` took 6,096 s on one CPU; `run_random_reveals.py` completed 4,460 units in 1,026 s on 13 CPUs. In the same environment `summarize_matched_reveals.py` reproduces the 12 August cells of `tab:prospective_new_models` and the August signed-error sentence from `results/may_to_aug/raw_predictions.json.gz`.
+
+- Part (i), 188 December cells of April models on April benchmarks that were missing in April (161 of them are among the 178 August cells): BenchPress MedAE 4.10 (MedAPE 6.39%); logit model mean 5.17; logit benchmark mean 9.34. Signed error: BenchPress median +1.76, over-predicts 62.8%; logit model mean +2.01, 59.6%; logit benchmark mean -3.96, 31.9%.
+- Part (ii), 192 December-added models. Matched revealed-score counts, pooled MedAE of BenchPress / logit model mean on identical models and cells:
+
+| Ordering | Models / cells | 1 revealed | 2 revealed | 3 revealed |
+|---|---|---|---|---|
+| `medae_any` | 41 / 669 | 9.54 / 7.10 | 7.03 / 6.73 | 7.12 / 7.02 |
+| `medae_low_cost` | 17 / 230 | 6.54 / 5.81 | 5.74 / 5.90 | 5.67 / 6.54 |
+
+  All eligible targets, BenchPress / logit model mean (targets / cells): `medae_any` k=1 8.64 / 7.69 (118 / 1,872), k=3 7.17 / 7.69 (122 / 1,844), k=5 7.28 / 7.96 (131 / 1,844), k=10 7.72 / 7.48 (134 / 1,677); `medae_low_cost` k=1 8.64 / 7.69 (118 / 1,872), k=3 8.82 / 7.91 (126 / 1,877), k=5 8.46 / 8.18 (127 / 1,779), k=10 8.28 / 8.07 (126 / 1,662). Random orderings, BenchPress pooled over 10 seeds: 7.88 / 8.50 / 8.59 / 7.80 at k = 1 / 3 / 5 / 10.
+- Exact revealed-score counts (`results/may_to_dec_random_reveals/`): 57 targets with at least 15 April-benchmark scores (21 of the 23 August targets and 36 others), 7,630 target/seed/benchmark test records at every budget. BenchPress median model MedAE 8.19 / 6.24 / 6.25 / 5.34 at 1 / 3 / 5 / 10 reveals (pooled 8.61 / 6.92 / 6.61 / 5.99); logit model mean 8.51 / 7.34 / 7.12 / 6.89; offsets only 6.99 / 6.08 / 6.18 / 5.70. All-eligible target counts are 143 / 131 / 115 / 57.
