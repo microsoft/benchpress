@@ -24,16 +24,21 @@ Run on a remote CPU worker from the repository root:
 ```bash
 python -m experiments.sec5_findings.prospective_update.run_random_reveals \
   --train-json /path/to/may.json --eval-json /path/to/aug.json \
+  --expected-eval-matrix-hash 94696a247dddb2eec1c74dcc35518460504ab403fc28349916a11f55b8b7e729 \
   --out-dir experiments/sec5_findings/prospective_update/results/random_reveals \
   --workers 16 --mode check
 # Repeat with --mode run after the check passes; --mode summarize never fits.
 ```
 
 `--mode check` computes one complete unit. `--mode run` resumes compatible units
-and refuses caches with different input/config/commit identities. The frozen
-matrix hashes must match the archived prospective experiment. The checked-in
-tests cover target-score isolation, exclusion of August-only columns, nested
-reveals, fixed test cells, and insufficient hidden-score handling.
+and refuses caches with different input/config/commit identities. The training
+matrix must hash to the archived April matrix. The evaluation snapshot is any
+later score JSON: its matrix identity is recorded in `manifest.json`, and
+`--expected-eval-matrix-hash` pins it (the value above is the archived August
+matrix, which `run_remote.sh` passes). Use one `--out-dir` per evaluation
+snapshot. The checked-in tests cover target-score isolation, exclusion of
+August-only columns, nested reveals, fixed test cells, and insufficient
+hidden-score handling.
 
 Verified run: CHTC canary `8579438.0` passed three tests and one complete unit;
 full job `8579742.0` completed 1,380 units at code commit `02e66f5` in 732 seconds
@@ -129,6 +134,21 @@ python revealed_count_breakdown.py
 ```
 
 Last valid result (from job 6307633 raw predictions; both MedAE orderings, k in {1,3,5,10} pooled): 1 revealed, 2,067 cells, BenchPress 8.40 / model mean 5.63; 2 revealed, 955 cells, 6.81 / 7.35; 3+ revealed, 1,015 cells, 6.43 / 8.37. At k=5 the median new model reveals 2 scores under both orderings. Paper: prospective paragraph in `app:temporal_deployment`.
+
+## Matched revealed-score counts
+
+`summarize_matched_reveals.py` reads a cached `raw_predictions.json.gz` (no fitting) and writes the two Appendix D.3 summaries that are not in `summary.json`:
+
+- Part (i): per predictor, signed error (prediction minus actual) on the later scores of reference-matrix models: median, quartiles, share over-predicted, and share within five points, next to MedAE and MedAPE from `compute_prediction_error`.
+- Part (ii): for the `medae_any` (cost-unaware) and `medae_low_cost` (cost-aware) orderings, new models that reach exactly 1, 2, and 3 revealed probe scores among the requested budgets. Each count uses the smallest budget that reaches it, and BenchPress and the logit-space model mean are scored at all three counts on the hidden cells common to those prefixes, so models and test cells are identical across counts. The cohort depends on score availability only.
+
+```bash
+python summarize_matched_reveals.py \
+  --raw results/may_to_aug/raw_predictions.json.gz \
+  --out results/may_to_aug/matched_reveals.json
+```
+
+Output: `part_i_signed_error.by_method` and `part_ii_matched_reveals.groups` (per ordering: retained models with their source budgets and test cells, excluded models, and pooled MedAE/MedAPE per count). Paper: `tab:prospective_new_models` and the signed-error sentence in `app:temporal_deployment`.
 
 ## Last valid result
 

@@ -18,6 +18,10 @@ import importlib.util
 import os
 import pickle
 
+# Prevent BLAS thread oversubscription across ProcessPoolExecutor workers.
+for _var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+    os.environ.setdefault(_var, '1')
+
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -41,7 +45,8 @@ _spec.loader.exec_module(prospective)
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--may-json", required=True, help="May 2026 score JSON (training).")
-    parser.add_argument("--aug-json", required=True, help="August 26, 2026 score JSON.")
+    parser.add_argument("--aug-json", required=True,
+                        help="Later score JSON to evaluate (August 26, 2026 in the paper).")
     parser.add_argument("--new-model-protocol", choices=list(OUT_DIRS), default="probe_prefix",
                         help="How August-only models reveal scores: greedy probe prefixes "
                              "or the Section 4.2 per-model 3-fold holdout.")
@@ -50,6 +55,9 @@ def parse_args():
                              "results/prospective_coverage_model_folds for model_folds.")
     parser.add_argument("--calibrator-dir", default=DEFAULT_OUT_DIR,
                         help="Directory holding frozen_calibrator.pkl and may_crossfit.npz.")
+    parser.add_argument("--require-frozen-calibrator", action="store_true",
+                        help="Fail instead of fitting when either calibrator file is "
+                             "missing. model_folds always requires both files.")
     parser.add_argument("--orderings", nargs="+", default=["medae_any", "medae_low_cost"],
                         choices=list(prospective.FIXED_ORDERING_KEYS))
     parser.add_argument("--probe-order-json", default=prospective.DEFAULT_ORDER_PATH)
@@ -84,10 +92,15 @@ def frozen_unit_risk(task):
     return pred, np.asarray(out["uncertainty"], dtype=float)
 
 
-def fit_frozen_calibrator(calibrator_dir, seed, executor):
-    """Fit (or reload) the May hybrid calibrator and its leave-fold-out risks."""
+def fit_frozen_calibrator(calibrator_dir, seed, executor, require_frozen):
+    """Reload the May hybrid calibrator and its leave-fold-out risks, or fit them.
+
+    With ``require_frozen`` both files must already exist, so nothing is fit
+    and nothing is written.
+    """
     from benchpress.evaluation_harness import (
-        BENCH_IDS, BENCH_METRICS, M_FULL, load_folds, matrix_identity_sha256)
+        BENCH_IDS, BENCH_METRICS, M_FULL, benchmark_metric_identity_sha256,
+        load_folds, matrix_identity_sha256)
     from benchpress.io_utils import write_npz_compressed_atomic
     from benchpress.methods.confidence import (
         confidence_training_records, fit_default_confidence_calibrator)
@@ -98,15 +111,21 @@ def fit_frozen_calibrator(calibrator_dir, seed, executor):
         with open(calibrator_path, "rb") as f:
             artifact = pickle.load(f)
         if (artifact["matrix_identity_sha256"] != matrix_identity_sha256(M_FULL)
+                or artifact.get("benchmark_metric_identity_sha256")
+                != benchmark_metric_identity_sha256(BENCH_METRICS, BENCH_IDS)
                 or int(artifact["seed"]) != int(seed)
                 or artifact["methods"] != [METHOD]):
             raise RuntimeError(
-                f"Existing {calibrator_path} does not match the May matrix/seed; "
-                "remove it to refit.")
+                f"Existing {calibrator_path} does not match the May matrix, "
+                "benchmark metrics, or seed; remove it to refit.")
         with np.load(crossfit_path, allow_pickle=False) as data:
             crossfit = {key: data[key] for key in data.files}
         print(f"Reusing frozen calibrator {calibrator_path}", flush=True)
         return artifact, crossfit, calibrator_path
+    if require_frozen:
+        raise FileNotFoundError(
+            f"A frozen calibrator is required, but {calibrator_path} or "
+            f"{crossfit_path} is missing")
 
     folds = load_folds(**FOLD_SPEC)
     records = confidence_training_records(
@@ -264,10 +283,8 @@ def main():
     args = parse_args()
     args.out_dir = os.path.abspath(os.path.expanduser(args.out_dir))
     args.calibrator_dir = os.path.abspath(os.path.expanduser(args.calibrator_dir))
-    if (args.new_model_protocol == "model_folds"
-            and not os.path.exists(os.path.join(args.calibrator_dir, "frozen_calibrator.pkl"))):
-        raise FileNotFoundError(
-            f"model_folds reuses the frozen calibrator; none found in {args.calibrator_dir}")
+    require_frozen = (args.require_frozen_calibrator
+                      or args.new_model_protocol == "model_folds")
     bp = prospective.bootstrap_benchpress(args.may_json)
     cfg = prospective.load_json_file(prospective.DEFAULT_CONFIG_PATH)
     may = prospective.load_snapshot(args.may_json, bp["load_score_matrix"])
@@ -280,7 +297,7 @@ def main():
 
     with concurrent.futures.ProcessPoolExecutor(max_workers=args.workers) as executor:
         artifact, crossfit, calibrator_path = fit_frozen_calibrator(
-            args.calibrator_dir, args.seed, executor)
+            args.calibrator_dir, args.seed, executor, require_frozen)
         calibrator = artifact["calibrators"][METHOD]
         scales = calibrator["conformal_scales"]
         if not np.isclose(scales["0.90"], calibrator["conformal_scale"]):
@@ -475,8 +492,8 @@ def main():
         })
     manifest = {
         "git_commit": prospective.git_commit(),
-        "may_json": os.path.abspath(os.path.expanduser(args.may_json)),
-        "aug_json": os.path.abspath(os.path.expanduser(args.aug_json)),
+        "may_json": os.path.basename(args.may_json),
+        "aug_json": os.path.basename(args.aug_json),
         "may_matrix_identity_sha256": bp["matrix_identity_sha256"](may["matrix"]),
         "harness_matrix_identity_sha256": bp["matrix_identity_sha256"](M_FULL),
         "aug_matrix_identity_sha256": bp["matrix_identity_sha256"](aug["matrix"]),

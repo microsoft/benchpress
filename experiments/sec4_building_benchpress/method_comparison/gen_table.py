@@ -4,6 +4,7 @@
 This is the Top-15 transform--method configurations table ranked by score-error metric.
 """
 
+import argparse
 import os
 from benchpress.artifact_utils import ensure_artifacts
 from benchpress.io_utils import load_json
@@ -52,14 +53,26 @@ def highlight_benchpress(row, *cells):
         return cells
     return tuple(rf"\cBP\textbf{{{cell}}}" for cell in cells)
 
-def load_rows():
-    """Load all completed transform--method--HP configurations from manifest."""
-    manifest_path = os.path.join(SCRIPT_DIR, "manifest.json")
-    ensure_artifacts(
-        manifest_path,
-        ["{python}", os.path.join(SCRIPT_DIR, "run.py"), "--merge"],
-        description="Section 4.2 method-comparison manifest",
-    )
+def load_rows(out_dir=None):
+    """Load all completed transform--method--HP configurations from manifest.
+
+    ``out_dir`` is a snapshot-scoped ``run.py --out-dir`` directory whose
+    manifest must already exist. By default the canonical manifest next to this
+    script is read and, if missing, rebuilt with ``run.py --merge``.
+    """
+    if out_dir is None:
+        manifest_path = os.path.join(SCRIPT_DIR, "manifest.json")
+        ensure_artifacts(
+            manifest_path,
+            ["{python}", os.path.join(SCRIPT_DIR, "run.py"), "--merge"],
+            description="Section 4.2 method-comparison manifest",
+        )
+    else:
+        manifest_path = os.path.join(out_dir, "manifest.json")
+        if not os.path.exists(manifest_path):
+            raise FileNotFoundError(
+                f"{manifest_path} not found; merge that snapshot first with "
+                "run.py --data-json ... --out-dir ... --merge")
     manifest = load_json(manifest_path)
 
     rows = []
@@ -74,8 +87,8 @@ def load_rows():
         })
     return rows
 
-def gen_table():
-    rows = load_rows()
+def gen_table(out_dir=None):
+    rows = load_rows(out_dir)
     
     # Sort independently by the two score-error metrics used in Section 4.
     top_medape = sorted(rows, key=lambda x: x['medape'])[:TOP_N]
@@ -130,4 +143,16 @@ def gen_full_table():
 
 
 if __name__ == "__main__":
-    print(gen_table())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--out-dir",
+        help="Snapshot-scoped run.py --out-dir directory. Its manifest.json is "
+             "read and the table is also written to top15_table.tex there. "
+             "Default: the canonical manifest next to this script.")
+    args = parser.parse_args()
+    table = gen_table(args.out_dir)
+    if args.out_dir is not None:
+        table_path = os.path.join(args.out_dir, "top15_table.tex")
+        with open(table_path, "w", encoding="utf-8") as handle:
+            handle.write(table + "\n")
+    print(table)

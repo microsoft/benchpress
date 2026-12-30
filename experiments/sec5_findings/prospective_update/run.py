@@ -454,8 +454,8 @@ def main():
 
     manifest = {
         "git_commit": git_commit(),
-        "train_json": os.path.abspath(os.path.expanduser(args.train_json)),
-        "eval_json": os.path.abspath(os.path.expanduser(args.eval_json)),
+        "train_json": os.path.basename(args.train_json),
+        "eval_json": os.path.basename(args.eval_json),
         "train_matrix_identity_sha256": bp["matrix_identity_sha256"](may["matrix"]),
         "eval_matrix_identity_sha256": bp["matrix_identity_sha256"](aug["matrix"]),
         "train_shape": [int(x) for x in may["matrix"].shape],

@@ -16,7 +16,9 @@ import time
 import warnings
 
 import numpy as np
-from benchpress.io_utils import write_json, write_npz_compressed_atomic
+from benchpress.io_utils import (
+    load_json, write_json, write_json_atomic, write_npz_compressed_atomic,
+)
 from benchpress.shard_utils import hp_short_hash, slug
 
 warnings.filterwarnings('ignore')
@@ -25,16 +27,38 @@ SEED = 42
 np.random.seed(SEED)
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-PRED_DIR = os.path.join(SCRIPT_DIR, 'predictions')
-RESULTS_PATH = os.path.join(SCRIPT_DIR, 'results.json')
-MANIFEST_PATH = os.path.join(SCRIPT_DIR, 'manifest.json')
+
+# evaluation_harness builds M_FULL when it is imported, from the JSON named by
+# BENCHPRESS_DATA. The snapshot flags are therefore read before that import;
+# main() parses them again together with the mode flags.
+SNAPSHOT_PARSER = argparse.ArgumentParser(add_help=False)
+SNAPSHOT_PARSER.add_argument(
+    '--data-json',
+    help='Score JSON to evaluate '
+         '(default: benchpress/data/llm_benchmark_data.json).')
+SNAPSHOT_PARSER.add_argument(
+    '--out-dir', default=SCRIPT_DIR,
+    help='Directory for predictions/, inner_scores/, results*.json and '
+         'manifest.json. The default is this script\'s directory, which uses '
+         'the canonical folds. Any other directory is a self-contained '
+         'snapshot run with its own folds file and snapshot_lock.json; '
+         'create both with --prepare-folds before running shards.')
+SNAPSHOT_ARGS, _ = SNAPSHOT_PARSER.parse_known_args()
+if SNAPSHOT_ARGS.data_json is not None:
+    os.environ['BENCHPRESS_DATA'] = os.path.abspath(
+        os.path.expanduser(SNAPSHOT_ARGS.data_json))
+OUT_DIR = os.path.abspath(os.path.expanduser(SNAPSHOT_ARGS.out_dir))
+PRED_DIR = os.path.join(OUT_DIR, 'predictions')
+RESULTS_PATH = os.path.join(OUT_DIR, 'results.json')
+MANIFEST_PATH = os.path.join(OUT_DIR, 'manifest.json')
+SNAPSHOT_LOCK_PATH = os.path.join(OUT_DIR, 'snapshot_lock.json')
 
 # Nested selection: hyperparameters are chosen on inner validation cells carved
 # out of each outer fold's training cells, so no outer test cell takes part in
 # selection. The inner partition seed is offset away from the outer seed range
 # (base_seed .. base_seed + n_seeds) so the two splits are drawn independently.
-INNER_SCORES_DIR = os.path.join(SCRIPT_DIR, 'inner_scores')
-NESTED_RESULTS_PATH = os.path.join(SCRIPT_DIR, 'results_nested.json')
+INNER_SCORES_DIR = os.path.join(OUT_DIR, 'inner_scores')
+NESTED_RESULTS_PATH = os.path.join(OUT_DIR, 'results_nested.json')
 INNER_SEED_OFFSET = 4200
 N_INNER_FOLDS = 2
 INNER_PARTITION_FOLDS = 3
@@ -54,6 +78,21 @@ with contextlib.redirect_stdout(io.StringIO()):
         TRANSFORMS,
     )
 
+SNAPSHOT_IDENTITY = {
+    'matrix_shape': list(M_FULL.shape),
+    'matrix_identity_sha256': matrix_identity_sha256(M_FULL),
+    'benchmark_metric_identity_sha256': (
+        benchmark_metric_identity_sha256(BENCH_METRICS, BENCH_IDS)
+    ),
+}
+
+
+def complete_mlp_single_thread(M, **kw):
+    """complete_mlp on one CPU core, the budget of every shard worker."""
+    import torch
+    torch.set_num_threads(1)
+    return complete_mlp(M, **kw)
+
 
 # Pipeline methods use normalize=False where applicable because data is already
 # transformed and z-scored by make_score_predictor().
@@ -69,7 +108,7 @@ METHODS = {
     'NMF':             lambda M, **kw: complete_nmf(M, normalize=False, **kw),
     'PMF':             lambda M, **kw: complete_pmf(M, normalize=False, **kw),
     'Nuclear Norm':    lambda M, **kw: complete_nuclear_norm(M, normalize=False, **kw),
-    'MLP':             complete_mlp,
+    'MLP':             complete_mlp_single_thread,
 }
 
 HP_GRIDS = {
@@ -123,7 +162,7 @@ def _validate_shard_metadata(meta, shard, path, n_seeds, n_folds, base_seed):
         'method': shard['method'],
         'hp_index': shard['hp_index'],
         'hp': shard['hp'],
-        'path': os.path.relpath(path, SCRIPT_DIR),
+        'path': os.path.relpath(path, OUT_DIR),
         'n_seeds': n_seeds,
         'n_folds': n_folds,
         'base_seed': base_seed,
@@ -160,10 +199,53 @@ def _load_completed_npz(path, shard, n_seeds, n_folds, base_seed):
 
 def load_current_folds(n_seeds, n_folds, base_seed, min_scores=1):
     """Load the persisted fold protocol; fail fast if it no longer matches."""
+    if OUT_DIR == SCRIPT_DIR:
+        return load_folds(
+            n_seeds=n_seeds, n_folds=n_folds,
+            base_seed=base_seed, min_scores=min_scores,
+        )
     return load_folds(
         n_seeds=n_seeds, n_folds=n_folds,
         base_seed=base_seed, min_scores=min_scores,
+        folds_dir=OUT_DIR,
+        expected_matrix_hash=matrix_identity_sha256(M_FULL),
     )
+
+
+def verify_snapshot_lock():
+    """Fail unless OUT_DIR is bound to the loaded matrix and metric identity.
+
+    Shards record the same identity, but a mismatched shard is recomputed in
+    place. The lock stops a different snapshot before it overwrites anything.
+    """
+    if not os.path.exists(SNAPSHOT_LOCK_PATH):
+        raise FileNotFoundError(
+            f'{SNAPSHOT_LOCK_PATH} not found; run --prepare-folds with the '
+            'same --data-json and --out-dir first')
+    locked = load_json(SNAPSHOT_LOCK_PATH)
+    if locked != SNAPSHOT_IDENTITY:
+        raise RuntimeError(
+            f'{OUT_DIR} is locked to {locked}, but the loaded matrix is '
+            f'{SNAPSHOT_IDENTITY}')
+
+
+def prepare_folds(n_seeds=10, n_folds=3, base_seed=42):
+    """Write the fold file once, before parallel shards start.
+
+    A snapshot-scoped --out-dir is first bound to the loaded matrix and metric
+    identity through snapshot_lock.json.
+    """
+    if OUT_DIR != SCRIPT_DIR:
+        if os.path.exists(SNAPSHOT_LOCK_PATH):
+            verify_snapshot_lock()
+        else:
+            write_json_atomic(
+                SNAPSHOT_LOCK_PATH, SNAPSHOT_IDENTITY, indent=2, sort_keys=True)
+            print(f'WROTE {SNAPSHOT_LOCK_PATH}')
+    folds = load_current_folds(n_seeds=n_seeds, n_folds=n_folds,
+                               base_seed=base_seed)
+    n_heldout = sum(len(test_set) for _, test_set in folds)
+    print(f'Prepared {len(folds)} folds with {n_heldout} held-out entries')
 
 
 def run_shard(shard_index, n_seeds=10, n_folds=3, base_seed=42, force=False):
@@ -205,7 +287,7 @@ def run_shard(shard_index, n_seeds=10, n_folds=3, base_seed=42, force=False):
 
     metadata = {
         **shard,
-        'path': os.path.relpath(shard['path'], SCRIPT_DIR),
+        'path': os.path.relpath(shard['path'], OUT_DIR),
         'n_seeds': n_seeds,
         'n_folds': n_folds,
         'base_seed': base_seed,
@@ -286,7 +368,7 @@ def run_inner_shard(shard_index, n_seeds=10, n_folds=3, base_seed=42, force=Fals
 
     metadata = {
         **shard,
-        'path': os.path.relpath(path, SCRIPT_DIR),
+        'path': os.path.relpath(path, OUT_DIR),
         'n_seeds': n_seeds,
         'n_folds': n_folds,
         'base_seed': base_seed,
@@ -349,7 +431,7 @@ def _metrics_from_npz(path, expected_shard):
         'medae_median': float(metrics['medae_median']),
         'medape_median': float(metrics['medape_median']),
         'coverage': float(n_cov / n_tot) if n_tot else 0.0,
-        'prediction_file': os.path.relpath(path, SCRIPT_DIR),
+        'prediction_file': os.path.relpath(path, OUT_DIR),
     }, per_fold
 
 
@@ -401,7 +483,7 @@ def merge_results():
         'completed': rows,
         'expected': [
             {**{k: v for k, v in s.items() if k != 'path'},
-             'path': os.path.relpath(s['path'], SCRIPT_DIR)}
+             'path': os.path.relpath(s['path'], OUT_DIR)}
             for s in shards
         ],
     }
@@ -517,14 +599,18 @@ def print_shards():
             'method': shard['method'],
             'hp_index': shard['hp_index'],
             'hp': shard['hp'],
-            'path': os.path.relpath(shard['path'], SCRIPT_DIR),
+            'path': os.path.relpath(shard['path'], OUT_DIR),
         }, sort_keys=True))
 
 
 def main():
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(parents=[SNAPSHOT_PARSER])
     parser.add_argument('--list-shards', action='store_true',
                         help='Print all transform x method x HP shards as JSONL.')
+    parser.add_argument('--prepare-folds', action='store_true',
+                        help='Write the fold file and, for a snapshot-scoped '
+                             '--out-dir, snapshot_lock.json. Run once before '
+                             'parallel shards.')
     parser.add_argument('--shard-index', type=int,
                         help='Run one shard and write predictions/*.npz.')
     parser.add_argument('--merge', action='store_true',
@@ -545,6 +631,16 @@ def main():
     if args.list_shards:
         print_shards()
         return
+    if args.prepare_folds:
+        prepare_folds(n_seeds=args.n_seeds, n_folds=args.n_folds,
+                      base_seed=args.base_seed)
+        return
+    if (args.shard_index is None and args.inner_shard_index is None
+            and not args.merge and not args.merge_nested):
+        parser.error('choose --list-shards, --prepare-folds, --shard-index, '
+                     '--inner-shard-index, --merge, or --merge-nested')
+    if OUT_DIR != SCRIPT_DIR:
+        verify_snapshot_lock()
     if args.shard_index is not None:
         run_shard(args.shard_index, n_seeds=args.n_seeds,
                   n_folds=args.n_folds, base_seed=args.base_seed,
@@ -558,11 +654,7 @@ def main():
     if args.merge:
         merge_results()
         return
-    if args.merge_nested:
-        merge_nested_results()
-        return
-    parser.error('choose --list-shards, --shard-index, --inner-shard-index, '
-                 '--merge, or --merge-nested')
+    merge_nested_results()
 
 
 if __name__ == '__main__':

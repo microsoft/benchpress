@@ -57,6 +57,21 @@ python experiments/sec4_building_benchpress/method_comparison/gen_table.py > /tm
 python experiments/sec4_building_benchpress/method_comparison/plot.py
 ```
 
+## Other snapshots
+
+By default every artifact lives in this directory and the folds come from `benchpress/evaluation/folds/`. To evaluate another score JSON without touching those artifacts, give it its own output directory:
+
+```bash
+experiments/sec4_building_benchpress/method_comparison/run.sh \
+  --data-json /path/to/snapshot.json \
+  --out-dir experiments/sec4_building_benchpress/method_comparison/results/<snapshot> \
+  --workers 12 --merge
+python experiments/sec4_building_benchpress/method_comparison/gen_table.py \
+  --out-dir experiments/sec4_building_benchpress/method_comparison/results/<snapshot>
+```
+
+`run.py --data-json` binds the matrix before the harness is imported, and `--out-dir` holds that snapshot's `predictions/`, `inner_scores/`, `results*.json`, and `manifest.json`. `run.py --prepare-folds` (called once by `run.sh` before the parallel shards) draws the same 10-seed, three-fold per-model folds on that matrix into `<out-dir>/folds_s10_f3_bs42_ms1.json` and writes `<out-dir>/snapshot_lock.json` with the matrix identity and ordered benchmark-metric identity. Every later shard or merge in that directory must load the same identities and otherwise fails before writing anything. Pass the same `--data-json` and `--out-dir` to every `run.py` call. `gen_table.py --out-dir` requires that directory's `manifest.json` and also writes `top15_table.tex` there.
+
 ## Nested hyperparameter selection
 
 `results.json` picks each pair's hyperparameter by the lowest MedAPE on the outer

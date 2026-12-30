@@ -8,6 +8,8 @@ START=0
 END=328
 LIMIT=""
 WORKERS=12
+DATA_JSON=""
+OUT_DIR=""
 FORCE=false
 MERGE=false
 PLOT=false
@@ -24,6 +26,9 @@ Options:
   --end N        Last shard index, inclusive (default: 328)
   --limit N      Run at most N shard indices from --start
   --workers N    Parallel Python processes (default: 12)
+  --data-json P  Score JSON to evaluate (default: the canonical matrix)
+  --out-dir D    Snapshot-scoped output directory with its own folds and
+                 snapshot_lock.json (default: this script's directory)
   --force        Recompute selected shards even when valid outputs exist
   --merge        Merge completed shards after the sweep
   --plot         Render the nested-selection plot after merging
@@ -38,6 +43,8 @@ while [[ $# -gt 0 ]]; do
     --end) END="$2"; shift 2 ;;
     --limit) LIMIT="$2"; shift 2 ;;
     --workers) WORKERS="$2"; shift 2 ;;
+    --data-json) DATA_JSON="$2"; shift 2 ;;
+    --out-dir) OUT_DIR="$2"; shift 2 ;;
     --force) FORCE=true; shift ;;
     --merge) MERGE=true; shift ;;
     --plot) PLOT=true; shift ;;
@@ -74,6 +81,10 @@ if [[ "${PLOT}" == true && "${MERGE}" != true ]]; then
   echo "--plot requires --merge." >&2
   exit 2
 fi
+if [[ "${PLOT}" == true && -n "${OUT_DIR}" ]]; then
+  echo "--plot renders the canonical directory and cannot be combined with --out-dir." >&2
+  exit 2
+fi
 
 if [[ -n "${LIMIT}" ]]; then
   (( LIMIT > 0 )) || {
@@ -87,20 +98,29 @@ fi
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1
+export NUMEXPR_NUM_THREADS=1
 
+SNAPSHOT_ARGS=()
+[[ -n "${DATA_JSON}" ]] && SNAPSHOT_ARGS+=(--data-json "${DATA_JSON}")
+[[ -n "${OUT_DIR}" ]] && SNAPSHOT_ARGS+=(--out-dir "${OUT_DIR}")
+TABLE_ARGS=()
+[[ -n "${OUT_DIR}" ]] && TABLE_ARGS=(--out-dir "${OUT_DIR}")
 FORCE_ARG=()
 [[ "${FORCE}" == true ]] && FORCE_ARG=(--force)
+
+# Write the fold file once so parallel shards only ever read it.
+python "${RUNNER}" "${SNAPSHOT_ARGS[@]}" --prepare-folds
 
 seq "${START}" "${END}" |
   xargs -P "${WORKERS}" -I{} bash -c \
     'python "$1" --shard-index "$2" "${@:3}"' \
-    _ "${RUNNER}" "{}" "${FORCE_ARG[@]}"
+    _ "${RUNNER}" "{}" "${SNAPSHOT_ARGS[@]}" "${FORCE_ARG[@]}"
 
 if [[ "${MERGE}" == true ]]; then
-  python "${RUNNER}" --merge
+  python "${RUNNER}" "${SNAPSHOT_ARGS[@]}" --merge
   if [[ -n "${TABLE_OUT}" ]]; then
     mkdir -p "$(dirname "${TABLE_OUT}")"
-    python "${SCRIPT_DIR}/gen_table.py" > "${TABLE_OUT}"
+    python "${SCRIPT_DIR}/gen_table.py" "${TABLE_ARGS[@]}" > "${TABLE_OUT}"
   fi
   if [[ "${PLOT}" == true ]]; then
     python "${SCRIPT_DIR}/plot.py"

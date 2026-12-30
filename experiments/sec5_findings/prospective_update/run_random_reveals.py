@@ -1,4 +1,4 @@
-"""Predict August-only models from the frozen April matrix and exact seed counts.
+"""Predict models added after the frozen April matrix from exact seed counts.
 
 Run from the repository root with ``python -m
 experiments.sec5_findings.prospective_update.run_random_reveals``.
@@ -12,6 +12,10 @@ import hashlib
 import multiprocessing
 import os
 
+# Prevent BLAS thread oversubscription across ProcessPoolExecutor workers.
+for _var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'NUMEXPR_NUM_THREADS'):
+    os.environ.setdefault(_var, '1')
+
 import numpy as np
 
 from .run import (append_target_row, bootstrap_benchpress, git_commit,
@@ -22,7 +26,6 @@ N_SEEDS = 10
 BASE_SEED = 42
 METHODS = ('benchpress', 'offsets_only', 'model_mean')
 APRIL_MATRIX_HASH = '4a0d8ae3dffd6ac9e5d87d242de68066668423120534226cd996b59ebdaafe31'
-AUGUST_MATRIX_HASH = '94696a247dddb2eec1c74dcc35518460504ab403fc28349916a11f55b8b7e729'
 
 
 def predict_unit(reference, benchmark_ids, benchmark_metrics, model_id,
@@ -112,6 +115,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--train-json', required=True)
     parser.add_argument('--eval-json', required=True)
+    parser.add_argument('--expected-eval-matrix-hash',
+                        help='Fail unless the filtered evaluation matrix has '
+                             'this matrix_identity_sha256.')
     parser.add_argument('--out-dir', required=True)
     parser.add_argument('--workers', type=int, default=16)
     parser.add_argument('--mode', choices=('check', 'run', 'summarize'), default='run')
@@ -122,14 +128,18 @@ def main():
     from benchpress.io_utils import load_json, safe_token, write_json_atomic
 
     train = load_snapshot(args.train_json, load_score_matrix)
-    august = load_snapshot(args.eval_json, load_score_matrix)
+    evaluation = load_snapshot(args.eval_json, load_score_matrix)
     if matrix_identity_sha256(train['matrix']) != APRIL_MATRIX_HASH:
         raise ValueError('Training matrix does not match the archived 84 x 133 April matrix')
-    if matrix_identity_sha256(august['matrix']) != AUGUST_MATRIX_HASH:
-        raise ValueError('Evaluation matrix does not match the archived August matrix')
+    eval_matrix_hash = matrix_identity_sha256(evaluation['matrix'])
+    if (args.expected_eval_matrix_hash is not None
+            and eval_matrix_hash != args.expected_eval_matrix_hash):
+        raise ValueError(
+            f'Evaluation matrix identity {eval_matrix_hash} does not match '
+            f'--expected-eval-matrix-hash {args.expected_eval_matrix_hash}')
     targets = {
-        mid: observed_aug_values_for_may_benchmarks(august, mid, train['benchmark_ids'])
-        for mid in august['model_ids'] if mid not in set(train['model_ids'])
+        mid: observed_aug_values_for_may_benchmarks(evaluation, mid, train['benchmark_ids'])
+        for mid in evaluation['model_ids'] if mid not in set(train['model_ids'])
     }
     target_inventory = [
         {'model_id': mid, 'n_main_benchmark_scores': len(values),
@@ -142,14 +152,14 @@ def main():
             file_hashes[key] = hashlib.sha256(handle.read()).hexdigest()
     config = {
         'git_commit': git_commit(), 'input_sha256': file_hashes,
-        'train_matrix_sha256': APRIL_MATRIX_HASH, 'evaluation_matrix_sha256': AUGUST_MATRIX_HASH,
+        'train_matrix_sha256': APRIL_MATRIX_HASH, 'evaluation_matrix_sha256': eval_matrix_hash,
         'train_shape': list(train['matrix'].shape), 'train_n_observed': 2604,
         'train_model_ids': train['model_ids'], 'benchmark_ids': train['benchmark_ids'],
         'target_inventory': target_inventory, 'base_seed': BASE_SEED,
         'n_seeds': N_SEEDS, 'k_values': list(K_VALUES), 'methods': list(METHODS),
         'predictor': 'Logit Bias ALS rank 2, lambda 0.1; offsets only uses rank 0',
         'training_rule': 'Frozen April rows plus the current target revealed scores only',
-        'target_rule': 'August filtered-matrix rows absent from the April filtered matrix',
+        'target_rule': 'Evaluation filtered-matrix rows absent from the April filtered matrix',
         'benchmark_rule': 'April matrix columns only',
         'inclusion_rule': 'At least k + 5 observed scores on April benchmarks',
         'matched_rule': 'Targets with at least 15 scores; test outside first 10 reveals for each seed',

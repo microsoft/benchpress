@@ -5,6 +5,7 @@ import hashlib
 import json
 import numpy as np
 import sys, warnings, os
+import tempfile
 from collections import defaultdict
 from benchpress.io_utils import load_json, safe_token, write_json, write_json_atomic
 
@@ -1040,13 +1041,21 @@ def make_score_predictor(completion_fn, transform_name, *, metric=None,
 
 FOLDS_DIR = os.path.join(os.path.dirname(__file__), 'evaluation', 'folds')
 
-def _folds_path(n_seeds, n_folds, base_seed, min_scores):
+def _folds_path(n_seeds, n_folds, base_seed, min_scores, folds_dir=None):
     tag = f"s{n_seeds}_f{n_folds}_bs{base_seed}_ms{min_scores}"
-    return os.path.join(FOLDS_DIR, f"folds_{tag}.json")
+    return os.path.join(
+        FOLDS_DIR if folds_dir is None else folds_dir, f"folds_{tag}.json")
 
-def save_folds(n_seeds=10, n_folds=3, base_seed=42, min_scores=1):
-    """Generate K-fold CV splits and persist test-cell indices to JSON."""
-    path = _folds_path(n_seeds, n_folds, base_seed, min_scores)
+def save_folds(n_seeds=10, n_folds=3, base_seed=42, min_scores=1,
+               folds_dir=None):
+    """Generate K-fold CV splits and persist test-cell indices to JSON.
+
+    ``folds_dir`` defaults to the canonical ``FOLDS_DIR``. The file records the
+    identity of the matrix the folds were drawn on. It is written to a private
+    temporary file and renamed into place, so concurrent writers cannot leave a
+    partial file.
+    """
+    path = _folds_path(n_seeds, n_folds, base_seed, min_scores, folds_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
 
     records = []
@@ -1063,30 +1072,47 @@ def save_folds(n_seeds=10, n_folds=3, base_seed=42, min_scores=1):
                 'test_cells': [[int(i), int(j)] for i, j in test_set],
             })
 
-    write_json(path, {
-        'n_seeds': n_seeds, 'n_folds': n_folds,
-        'base_seed': base_seed,
-        'min_scores': min_scores,
-        'n_models': N_MODELS, 'n_bench': N_BENCH,
-        'folds': records,
-    })
+    fd, tmp_path = tempfile.mkstemp(
+        prefix='.tmp_', suffix='.json', dir=os.path.dirname(path))
+    os.close(fd)
+    try:
+        write_json(tmp_path, {
+            'n_seeds': n_seeds, 'n_folds': n_folds,
+            'base_seed': base_seed,
+            'min_scores': min_scores,
+            'n_models': N_MODELS, 'n_bench': N_BENCH,
+            'matrix_identity_sha256': matrix_identity_sha256(M_FULL),
+            'folds': records,
+        })
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
     print(f"Saved {len(records)} folds → {path}")
     return path
 
-def load_folds(n_seeds=10, n_folds=3, base_seed=42, min_scores=1):
+def load_folds(n_seeds=10, n_folds=3, base_seed=42, min_scores=1,
+               folds_dir=None, expected_matrix_hash=None):
     """Load persisted folds. Returns list of (M_train, test_set) like generate_folds().
 
-    If the file doesn't exist, generates and saves first.
+    If the file doesn't exist, generates and saves first. ``folds_dir`` defaults
+    to the canonical ``FOLDS_DIR``. When ``expected_matrix_hash`` is given, the
+    file must record that matrix identity.
     """
-    path = _folds_path(n_seeds, n_folds, base_seed, min_scores)
+    path = _folds_path(n_seeds, n_folds, base_seed, min_scores, folds_dir)
     if not os.path.exists(path):
         print(f"Folds file not found, generating: {path}")
-        save_folds(n_seeds, n_folds, base_seed, min_scores)
+        save_folds(n_seeds, n_folds, base_seed, min_scores, folds_dir)
 
     data = load_json(path)
 
     assert data['n_models'] == N_MODELS and data['n_bench'] == N_BENCH, \
         f"Matrix size mismatch: saved {data['n_models']}×{data['n_bench']}, current {N_MODELS}×{N_BENCH}. Re-run save_folds()."
+    if (expected_matrix_hash is not None
+            and data.get('matrix_identity_sha256') != expected_matrix_hash):
+        raise ValueError(
+            f"Folds in {path} record matrix identity "
+            f"{data.get('matrix_identity_sha256')}, expected {expected_matrix_hash}.")
 
     folds = []
     for rec in data['folds']:

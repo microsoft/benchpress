@@ -35,4 +35,5 @@ fi
 python -m experiments.sec5_findings.prospective_update.run_random_reveals \
     --train-json "$SNAPSHOT_ROOT/may.json" \
     --eval-json "$SNAPSHOT_ROOT/aug.json" \
+    --expected-eval-matrix-hash 94696a247dddb2eec1c74dcc35518460504ab403fc28349916a11f55b8b7e729 \
     --out-dir "$SNAPSHOT_OUTPUT" --workers 16 --mode "$SNAPSHOT_MODE"
