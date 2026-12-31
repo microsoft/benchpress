@@ -14,10 +14,13 @@ filter:
 - Appendix B.3 (`app:rank_geometry`):
   1. **Domain expansion table**: benchmark counts and observed-cell shares across
      12 broad capability domains from April to August to December 2026.
-  2. **Top-factor evolution table**: SVD of column-standardized Logit Bias ALS
+  2. **Factor evolution paragraph**: SVD of column-standardized Logit Bias ALS
      completions (`lam=0.1`) at `rank=2` (matching main-body Table 2) and
      `rank=4` (matching December's logit Soft-Impute minimum), plus
      completion-free per-benchmark Spearman checks and per-domain loading means.
+     The December PC3 and PC4 table (`tab:snapshot_factors`) is generated in the
+     `submission` repo by
+     `benchpress/agent_artifacts/dec2026_replication/tools/factor_extremes.py`.
   3. **Causal rank ablations**: Soft-Impute SVD rank sweeps (same 10 seeds × 3
      per-model folds, `max_iter=500`, raw + logit space as
      `rank_sweep_snapshots/run.py`) separating observation count, model-pool
